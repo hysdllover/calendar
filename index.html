@@ -153,6 +153,18 @@ main{flex:1;min-height:0;display:flex;flex-direction:column;padding:0 14px calc(
 .todo .del{color:var(--ink3);font-size:10px;letter-spacing:.5px}
 .addrow{display:flex;gap:12px;align-items:flex-end;margin-top:4px}
 .addrow input{flex:1}
+.atts{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:4px}
+.att{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line2);font-size:13px}
+.att a{flex:1;min-width:0;color:var(--accent);text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.att .del{color:var(--ink3);font-size:10px;letter-spacing:.5px}
+.thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:6px;margin-top:6px}
+.thumbs>div{position:relative;aspect-ratio:1;background:var(--line2);overflow:hidden;cursor:pointer}
+.thumbs img{width:100%;height:100%;object-fit:cover;display:block}
+.thumbs .x{position:absolute;right:0;top:0;width:22px;height:22px;background:rgba(245,244,240,.85);font-size:11px;line-height:22px;text-align:center;color:var(--ink2)}
+.thumbs .add{display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:200;color:var(--ink3);background:none;border:1px dashed var(--line)}
+.maplnk{font-size:10px;color:var(--accent);letter-spacing:.5px;text-decoration:none;white-space:nowrap}
+.pv{position:fixed;inset:0;z-index:30;background:rgba(30,32,36,.92);display:flex;align-items:center;justify-content:center;padding:calc(20px + var(--st)) 16px calc(20px + var(--sb))}
+.pv img{max-width:100%;max-height:100%;object-fit:contain}
 .catrow{display:flex;align-items:center;gap:12px;padding:4px 0}
 .catrow input[type=text]{flex:1}
 .catrow input[type=color]{width:22px;height:22px;padding:0;border:none;flex:none}
@@ -265,6 +277,19 @@ let D;try{D=JSON.parse(localStorage.getItem(KEY))||defData()}catch(e){D=defData(
 {const KO={'일상':'Daily','공부':'Study','약속':'Plans','여행':'Travel','기타':'Etc'};(D.cats||[]).forEach(c=>{if(/^c[1-5]$/.test(c.id)&&KO[c.name])c.name=KO[c.name]})}
 let S;try{S=JSON.parse(localStorage.getItem(SKEY))||{}}catch(e){S={}}
 const saveLocal=()=>{try{localStorage.setItem(KEY,JSON.stringify(D))}catch(e){}};
+/* photos: IndexedDB (device-local) */
+const PH=(()=>{let db;const o=()=>db||(db=new Promise((res,rej)=>{const r=indexedDB.open('calendar-photos',1);r.onupgradeneeded=()=>r.result.createObjectStore('p');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}));
+  const tx=(m,f)=>o().then(d=>new Promise((res,rej)=>{const t=d.transaction('p',m),q=f(t.objectStore('p'));t.oncomplete=()=>res(q&&q.result);t.onerror=()=>rej(t.error)}));
+  return{put:(k,v)=>tx('readwrite',s=>s.put(v,k)),get:k=>tx('readonly',s=>s.get(k)),del:k=>tx('readwrite',s=>s.delete(k)).catch(()=>{}),keys:()=>tx('readonly',s=>s.getAllKeys())}})();
+const phURL={};
+async function phSrc(id){if(phURL[id])return phURL[id];const b=await PH.get(id);return b?(phURL[id]=URL.createObjectURL(b)):''}
+function fillThumbs(box){box.querySelectorAll('img[data-ph]').forEach(async im=>{const s=await phSrc(im.dataset.ph);if(s)im.src=s;else im.style.visibility='hidden'})}
+function shrink(f,max=1600){return new Promise((res,rej)=>{const u=URL.createObjectURL(f),im=new Image();
+  im.onload=()=>{const k=Math.min(1,max/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);
+    c.getContext('2d').drawImage(im,0,0,c.width,c.height);URL.revokeObjectURL(u);c.toBlob(b=>b?res(b):rej(),'image/jpeg',.82)};
+  im.onerror=()=>{URL.revokeObjectURL(u);rej()};im.src=u})}
+async function viewPhoto(id){const src=await phSrc(id);if(!src)return;const v=document.createElement('div');v.className='pv';v.innerHTML=`<img src="${src}" alt="">`;v.onclick=()=>v.remove();document.body.appendChild(v)}
+const b64=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b)});
 function commit(){D.updatedAt=Date.now();saveLocal();render();schedulePush()}
 const cat=id=>D.cats.find(c=>c.id===id)||{name:'None',color:'#c3c7cd'};
 
@@ -421,14 +446,14 @@ function renderWeek(){
 /* ---------- sheets ---------- */
 const mask=$('#mask'),sheet=$('#sheet');
 function open(html){sheet.innerHTML=html;mask.classList.add('on');sheet.scrollTop=0}
-function close(){mask.classList.remove('on');sheet.innerHTML=''}
+function close(){mask.classList.remove('on');sheet.innerHTML='';if(draft&&draft._added){draft._added.forEach(x=>PH.del(x));draft._added=null}}
 mask.addEventListener('click',e=>{if(e.target===mask)close()});
 
 function dayTitle(s){const d=pd(s);return `${MS[d.getMonth()]} ${d.getDate()}, ${WDF[d.getDay()]}`}
 function dayBody(s){
   const evs=eventsOn(s),todos=D.todos.filter(x=>x.date===s);
   return `<div class="lbl">EVENTS</div>
-  <div class="list">${evs.map(e=>`<div data-a="edit" data-id="${e.id}" data-d="${s}"><i class="bar" style="background:${cat(e.cat).color}"></i><span class="t">${e.allDay||!e.start?'All day':e.start+(e.endT?'–'+e.endT:'')}</span><span class="n">${esc(e.title)}${e.memo?`<small style="display:block;font-size:11px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(e.memo)}</small>`:''}</span>${e.repeat&&e.repeat!=='none'?'<span class="r">Repeat</span>':''}${e.dday?`<span class="dl">${dlabel(diffD(todayS(),occStart(e,s)))}</span>`:''}</div>`).join('')||'<div class="empty">No events</div>'}</div>
+  <div class="list">${evs.map(e=>`<div data-a="edit" data-id="${e.id}" data-d="${s}"><i class="bar" style="background:${cat(e.cat).color}"></i><span class="t">${e.allDay||!e.start?'All day':e.start+(e.endT?'–'+e.endT:'')}</span><span class="n">${esc(e.title)}${(()=>{const m=[e.loc,e.memo].filter(Boolean).join(' · '),c=[(e.links||[]).length?(e.links.length+' link'+(e.links.length>1?'s':'')):'',(e.photos||[]).length?(e.photos.length+' photo'+(e.photos.length>1?'s':'')):''].filter(Boolean).join(' · '),t=[m,c].filter(Boolean).join(' · ');return t?`<small style="display:block;font-size:11px;color:var(--ink3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(t)}</small>`:''})()}</span>${e.repeat&&e.repeat!=='none'?'<span class="r">Repeat</span>':''}${e.dday?`<span class="dl">${dlabel(diffD(todayS(),occStart(e,s)))}</span>`:''}</div>`).join('')||'<div class="empty">No events</div>'}</div>
   <div class="lbl">TO-DO</div>
   <div>${todos.map(x=>`<div class="todo ${x.done?'done':''}"><button class="box ${x.done?'on':''}" data-a="tg" data-id="${x.id}"></button><span>${esc(x.text)}</span><button class="del" data-a="td" data-id="${x.id}">Delete</button></div>`).join('')}</div>
   <div class="addrow"><input class="tin" data-d="${s}" placeholder="Add a to-do" enterkeyhint="done"><button class="lnk" data-a="ta" data-d="${s}">Add</button></div>
@@ -450,11 +475,11 @@ let draft=null;
 function openEdit(id,d,time){
   const e=id?D.events.find(x=>x.id===id):null;
   draft=e?JSON.parse(JSON.stringify(e)):{id:uid(),title:'',date:d||todayS(),end:'',allDay:!time,start:time||'',endT:'',cat:D.cats[0]?.id||'',repeat:'none',until:'',dday:false,memo:'',ex:[]};
-  draft._occ=d;draft._isNew=!e;
+  draft._occ=d;draft._isNew=!e;draft._orig=[...(draft.photos||[])];
   drawEdit();
 }
-function drawEdit(){
-  const e=draft,rep=e.repeat&&e.repeat!=='none';
+function drawEdit(keep){
+  const st=sheet.scrollTop,e=draft,rep=e.repeat&&e.repeat!=='none';
   open(`<div class="sh"><h2>${e._isNew?'New Event':'Edit Event'}</h2><button class="x" data-a="close">Close</button></div>
   <input id="f_title" placeholder="Title" value="${esc(e.title)}">
   <div class="chk ${e.allDay?'':'on'}" data-a="allday"><span class="box"></span>Set time</div>
@@ -466,23 +491,42 @@ function drawEdit(){
   <div class="row"><div><div class="lbl">REPEAT</div><select id="f_rep">${[['none','Never'],['daily','Daily'],['weekly','Weekly'],['monthly','Monthly'],['yearly','Yearly']].map(([v,n])=>`<option value="${v}" ${e.repeat===v?'selected':''}>${n}</option>`).join('')}</select></div>
   ${rep?`<div><div class="lbl">REPEAT UNTIL</div><input type="date" id="f_until" value="${e.until||''}"></div>`:''}</div>
   <div class="chk ${e.dday?'on':''}" data-a="dday" style="margin-top:12px"><span class="box"></span>Show as D-day</div>
+  <div class="lbl" style="display:flex;justify-content:space-between">LOCATION${e.loc?`<a class="maplnk" href="https://maps.apple.com/?q=${encodeURIComponent(e.loc)}" target="_blank" rel="noopener">OPEN MAP</a>`:''}</div>
+  <input id="f_loc" placeholder="Place or address" value="${esc(e.loc||'')}">
+  <div class="lbl">LINKS</div>
+  ${(e.links||[]).map((u,i)=>`<div class="att"><a href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace(/^https?:\/\//,''))}</a><button class="del" data-a="lkdel" data-i="${i}">Remove</button></div>`).join('')}
+  <div class="addrow"><input id="f_link" type="url" placeholder="https://" enterkeyhint="done" autocapitalize="off"><button class="lnk" data-a="lkadd">Add</button></div>
+  <div class="lbl">PHOTOS</div>
+  <div class="thumbs">${(e.photos||[]).map((id,i)=>`<div data-a="phview" data-p="${id}"><img data-ph="${id}" alt=""><button class="x" data-a="phdel" data-i="${i}">✕</button></div>`).join('')}<button class="add" data-a="phadd">+</button></div>
+  <input type="file" id="f_ph" accept="image/*" multiple style="display:none">
   <div class="lbl">NOTES</div><textarea id="f_memo" placeholder="Notes">${esc(e.memo)}</textarea>
   <div class="btns">${e._isNew?'':`<button class="btn del" data-a="delask">Delete</button>`}<button class="btn pri" data-a="save">Save</button></div>
   <div id="delbox"></div>`);
-  $('#f_rep').addEventListener('change',()=>{grab();draft.repeat=$('#f_rep').value;drawEdit()});
+  $('#f_rep').addEventListener('change',()=>{grab();draft.repeat=$('#f_rep').value;drawEdit(true)});
+  $('#f_ph').addEventListener('change',addPhotos);
+  $('#f_link').addEventListener('keydown',ev=>{if(ev.key==='Enter'&&!ev.isComposing){ev.preventDefault();addLink()}});
+  if(keep)sheet.scrollTop=st;fillThumbs(sheet);
+}
+function addLink(){grab();let u=($('#f_link').value||'').trim();if(!u)return;if(!/^[a-z][a-z0-9+.-]*:/i.test(u))u='https://'+u;
+  (draft.links=draft.links||[]).push(u);$('#f_link').value='';drawEdit(true)}
+async function addPhotos(ev){
+  const fs=[...ev.target.files];if(!fs.length)return;grab();toast('Adding photos…');
+  for(const f of fs){try{const b=await shrink(f);const id=uid();await PH.put(id,b);(draft.photos=draft.photos||[]).push(id);(draft._added=draft._added||[]).push(id)}catch(e){toast('Could not add a photo')}}
+  drawEdit(true);
 }
 function grab(){
   const v=id=>$(id)?$(id).value:undefined;
   draft.title=v('#f_title')??draft.title;draft.date=v('#f_date')||draft.date;
   if($('#f_end'))draft.end=v('#f_end');if($('#f_start'))draft.start=v('#f_start');
   if($('#f_endT'))draft.endT=v('#f_endT');if($('#f_until'))draft.until=v('#f_until');
-  if($('#f_rep'))draft.repeat=v('#f_rep');draft.memo=v('#f_memo')??draft.memo;
+  if($('#f_rep'))draft.repeat=v('#f_rep');draft.memo=v('#f_memo')??draft.memo;draft.loc=v('#f_loc')??draft.loc;
 }
 function saveDraft(){
   grab();const e=draft;
   if(!e.title.trim()){toast('Please enter a title');return}
   if(e.allDay){e.start='';e.endT='';if(e.end&&e.end<e.date)e.end=''}else e.end='';
-  const {_occ,_isNew,...clean}=e;clean.title=clean.title.trim();
+  const {_occ,_isNew,_added,_orig,...clean}=e;clean.title=clean.title.trim();clean.loc=(clean.loc||'').trim();
+  (_orig||[]).filter(x=>!(clean.photos||[]).includes(x)).forEach(x=>PH.del(x));draft=null;
   const i=D.events.findIndex(x=>x.id===e.id);i<0?D.events.push(clean):D.events[i]=clean;
   close();commit();toast('Saved');
 }
@@ -532,7 +576,7 @@ function openSearch(){
   <input id="q" placeholder="Search titles and notes" enterkeyhint="search"><div class="list" id="qr" style="margin-top:8px"></div>`);
   const q=$('#q');q.focus();
   q.addEventListener('input',()=>{const v=q.value.trim().toLowerCase();if(!v){$('#qr').innerHTML='';return}
-    const r=D.events.filter(e=>(e.title+' '+(e.memo||'')).toLowerCase().includes(v)).sort((a,b)=>b.date.localeCompare(a.date));
+    const r=D.events.filter(e=>(e.title+' '+(e.memo||'')+' '+(e.loc||'')).toLowerCase().includes(v)).sort((a,b)=>b.date.localeCompare(a.date));
     $('#qr').innerHTML=r.map(e=>`<div data-a="edit" data-id="${e.id}" data-d="${e.date}"><i class="bar" style="background:${cat(e.cat).color}"></i><span class="t">${e.date.slice(2).replace(/-/g,'.')}</span><span class="n">${esc(e.title)}</span>${e.repeat&&e.repeat!=='none'?'<span class="r">Repeat</span>':''}</div>`).join('')||'<div class="empty">No results</div>'});
 }
 
@@ -545,16 +589,21 @@ function act(ev,box){
     case 'close':close();break;
     case 'new':openEdit(null,d);break;
     case 'edit':openEdit(id,d);break;
-    case 'allday':grab();draft.allDay=!draft.allDay;if(!draft.allDay&&!draft.start){draft.start='09:00';draft.endT=''}drawEdit();break;
-    case 'clrend':grab();draft.endT='';drawEdit();break;
-    case 'dday':grab();draft.dday=!draft.dday;drawEdit();break;
-    case 'cat':grab();draft.cat=id;drawEdit();break;
+    case 'allday':grab();draft.allDay=!draft.allDay;if(!draft.allDay&&!draft.start){draft.start='09:00';draft.endT=''}drawEdit(true);break;
+    case 'clrend':grab();draft.endT='';drawEdit(true);break;
+    case 'dday':grab();draft.dday=!draft.dday;drawEdit(true);break;
+    case 'cat':grab();draft.cat=id;drawEdit(true);break;
     case 'save':saveDraft();break;
+    case 'lkadd':addLink();break;
+    case 'lkdel':grab();draft.links.splice(+el.dataset.i,1);drawEdit(true);break;
+    case 'phadd':$('#f_ph').click();break;
+    case 'phdel':ev.stopPropagation();grab();draft.photos.splice(+el.dataset.i,1);drawEdit(true);break;
+    case 'phview':viewPhoto(el.dataset.p);break;
     case 'delask':{
       const rep=draft.repeat&&draft.repeat!=='none';
       $('#delbox').innerHTML=rep?`<div class="btns"><button class="btn del" data-a="delone">Delete this day only</button><button class="btn del" data-a="delall">Delete all repeats</button></div>`:`<div class="btns"><button class="btn del" data-a="delall">Confirm delete</button></div>`;break}
     case 'delone':{const e=D.events.find(x=>x.id===draft.id);const s=occStart(e,draft._occ)||draft._occ;(e.ex=e.ex||[]).push(s);close();commit();toast('Deleted this day');break}
-    case 'delall':D.events=D.events.filter(x=>x.id!==draft.id);close();commit();toast('Deleted');break;
+    case 'delall':(draft._orig||[]).forEach(x=>PH.del(x));D.events=D.events.filter(x=>x.id!==draft.id);close();commit();toast('Deleted');break;
     case 'tg':{const t=D.todos.find(x=>x.id===id);t.done=!t.done;commit();reDay(t.date);break}
     case 'td':{const t=D.todos.find(x=>x.id===id);D.todos=D.todos.filter(x=>x.id!==id);commit();reDay(t.date);break}
     case 'ta':addTodo(d,box);break;
@@ -596,14 +645,15 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape')close()});
 let lw=innerWidth;addEventListener('resize',()=>{if(Math.abs(innerWidth-lw)>50){lw=innerWidth;render()}});
 
 /* ---------- backup ---------- */
-function exportFile(){
-  const b=new Blob([JSON.stringify(D,null,1)],{type:'application/json'});
+async function exportFile(){
+  const photos={};for(const e of D.events)for(const id of e.photos||[]){const b=await PH.get(id).catch(()=>null);if(b)photos[id]=await b64(b)}
+  const b=new Blob([JSON.stringify({...D,photos},null,1)],{type:'application/json'});
   const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=`calendar-${todayS()}.json`;a.click();
   setTimeout(()=>URL.revokeObjectURL(a.href),1000);
 }
 function importFile(e){
   const f=e.target.files[0];if(!f)return;
-  f.text().then(t=>{const j=JSON.parse(t);if(!j.events||!j.cats)throw 0;D=j;D.settings=D.settings||{weekStart:0};D.todos=D.todos||[];commit();close();toast('Imported')}).catch(()=>toast('Could not read the file'));
+  f.text().then(async t=>{const j=JSON.parse(t);if(!j.events||!j.cats)throw 0;const ph=j.photos||{};delete j.photos;for(const id in ph){await PH.put(id,await (await fetch(ph[id])).blob())}D=j;D.settings=D.settings||{weekStart:0};D.todos=D.todos||[];commit();close();toast('Imported')}).catch(()=>toast('Could not read the file'));
 }
 
 /* ---------- gist sync ---------- */
