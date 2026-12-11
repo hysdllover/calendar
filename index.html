@@ -574,6 +574,9 @@ function openSettings(){
   <div class="lnks"><button class="lnk" data-a="syncsave">Save & sync</button><button class="lnk" data-a="syncoff">Disconnect</button></div>
   <div class="note" id="syncNote">${syncNote()}</div>
   <div class="note">Use the same token and Gist ID on iPhone and iPad to keep them in sync. The token is stored on this device only.</div>
+  <div class="lbl">APPLE CALENDAR</div>
+  <div class="lnks" style="margin-top:2px"><button class="lnk" data-a="ical">Subscribe in Apple Calendar</button></div>
+  <div class="note">One-way: events from this app appear in Apple Calendar (read-only) and refresh automatically. Requires Gist sync. Photos are not included.</div>
   <div class="lbl">BACKUP</div>
   <div class="lnks" style="margin-top:2px"><button class="lnk" data-a="exp">Export</button><button class="lnk" data-a="imp">Import</button></div>
   <input type="file" id="impf" accept=".json,application/json" style="display:none">`);
@@ -636,6 +639,7 @@ function act(ev,box){
     case 'theme':D.settings.theme={...THEMES[el.dataset.n]};commit();openSettings();break;
     case 'hol':D.settings.holidays=D.settings.holidays===false;commit();openSettings();break;
     case 'ws':D.settings.weekStart=+el.dataset.v;commit();openSettings();break;
+    case 'ical':subscribeICal();break;
     case 'syncsave':S.token=$('#s_token').value.trim();S.gist=$('#s_gist').value.trim();saveS();syncNow(true);break;
     case 'syncoff':S={};saveS();setDot('');openSettings();toast('Sync disconnected');break;
     case 'exp':exportFile();break;
@@ -693,19 +697,51 @@ async function push(){
   if(!S.token)return;
   try{
     busy=true;setDot('busy');
-    const body={files:{[FN]:{content:JSON.stringify(D)}}};
+    const body={files:{[FN]:{content:JSON.stringify(D)},[ICS]:{content:toICS()}}};
     let r;
     if(S.gist)r=await fetch(`${API}/${S.gist}`,{method:'PATCH',headers:hdr(),body:JSON.stringify(body)});
     else r=await fetch(API,{method:'POST',headers:hdr(),body:JSON.stringify({...body,description:'calendar. data',public:false})});
     if(!r.ok)throw new Error(r.status);
-    const j=await r.json();if(!S.gist){S.gist=j.id;}
+    const j=await r.json();if(!S.gist){S.gist=j.id;}if(j.owner)S.login=j.owner.login;
     S.last=Date.now();saveS();setDot('ok');refreshNote();
   }catch(e){setDot('err');refreshNote(e.message)}finally{busy=false}
+}
+/* ---------- Apple Calendar (iCalendar feed in the Gist) ---------- */
+const ICS='calendar.ics';
+function toICS(){
+  const esc2=t=>String(t||'').replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,').replace(/\r?\n/g,'\\n');
+  const dd=s=>s.replace(/-/g,''),dt=(s,t)=>dd(s)+'T'+t.replace(':','')+'00';
+  const toMin=x=>{const[a,b]=x.split(':').map(Number);return a*60+b},hm=m=>pad(Math.floor(m/60)%24)+':'+pad(m%60);
+  const now=new Date().toISOString().replace(/[-:]/g,'').replace(/\.\d+/,'');
+  const fold=l=>{const out=[];let cur='',n=0;for(const ch of l){const b=new TextEncoder().encode(ch).length;if(n+b>(out.length?74:75)){out.push(cur);cur='';n=0}cur+=ch;n+=b}out.push(cur);return out.join('\r\n ')};
+  const L=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//calendar.//EN','CALSCALE:GREGORIAN','METHOD:PUBLISH','X-WR-CALNAME:calendar.','REFRESH-INTERVAL;VALUE=DURATION:PT1H','X-PUBLISHED-TTL:PT1H'];
+  for(const e of D.events){
+    const all=e.allDay||!e.start,rep=e.repeat&&e.repeat!=='none';
+    L.push('BEGIN:VEVENT','UID:'+e.id+'@calendar.app','DTSTAMP:'+now);
+    if(all){L.push('DTSTART;VALUE=DATE:'+dd(e.date),'DTEND;VALUE=DATE:'+dd(addD(e.date,span(e)+1)))}
+    else{const st=toMin(e.start);let en=e.endT?toMin(e.endT):st+60;if(en<=st)en=st+30;
+      L.push('DTSTART:'+dt(e.date,e.start),'DTEND:'+dt(en>=1440?addD(e.date,1):e.date,hm(en)))}
+    if(rep)L.push('RRULE:FREQ='+e.repeat.toUpperCase()+(e.until?';UNTIL='+dd(e.until)+(all?'':'T235959'):''));
+    if(rep&&e.ex&&e.ex.length)L.push(all?'EXDATE;VALUE=DATE:'+e.ex.map(dd).join(','):'EXDATE:'+e.ex.map(x=>dt(x,e.start)).join(','));
+    L.push('SUMMARY:'+esc2(e.title));
+    if(e.loc)L.push('LOCATION:'+esc2(e.loc));
+    const desc=[e.memo,...(e.links||[])].filter(Boolean).join('\n');if(desc)L.push('DESCRIPTION:'+esc2(desc));
+    if(e.links&&e.links[0])L.push('URL:'+e.links[0]);
+    L.push('CATEGORIES:'+esc2(cat(e.cat).name),'END:VEVENT');
+  }
+  L.push('END:VCALENDAR');
+  return L.map(fold).join('\r\n')+'\r\n';
+}
+async function subscribeICal(){
+  if(!S.token){toast('Connect Gist sync first');return}
+  toast('Preparing…');await push();
+  if(!S.gist||!S.login){toast('Sync failed');return}
+  location.href=`webcal://gist.githubusercontent.com/${S.login}/${S.gist}/raw/${ICS}`;
 }
 async function pull(){
   const r=await fetch(`${API}/${S.gist}`,{headers:hdr(),cache:'no-store'});
   if(!r.ok)throw new Error(r.status);
-  const j=await r.json(),f=j.files&&j.files[FN];if(!f)return null;
+  const j=await r.json(),f=j.files&&j.files[FN];if(j.owner)S.login=j.owner.login;if(!f)return null;
   let c=f.content;if(f.truncated){c=await (await fetch(f.raw_url,{cache:'no-store'})).text()}
   return JSON.parse(c);
 }
